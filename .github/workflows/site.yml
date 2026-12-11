@@ -26,9 +26,9 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: github-pages
-      url: ${{ steps.dagit.outputs.page_url }}
+      url: ${{ steps.dagit.outputs.page_url || steps.dagit2.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Vakitleri Diyanet ile karşılaştır
         run: python3 gonderici/dogrula.py
       - name: iPhone resimlerini üret
@@ -39,7 +39,14 @@ jobs:
           rsync -a --exclude .git --exclude .github --exclude android --exclude _site ./ _site/
           python3 gonderici/iphone_resim.py /tmp/literata.ttf _site
           python3 gonderici/kilit_veri.py _site
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with: { path: _site }
+      # GitHub yüklenen paketi bazen birkaç saniye geç görüyor; ilk deneme tutmazsa 30 sn bekleyip bir kez daha dene.
       - id: dagit
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+      - if: steps.dagit.outcome == 'failure'
+        run: sleep 30
+      - id: dagit2
+        if: steps.dagit.outcome == 'failure'
+        uses: actions/deploy-pages@v5
