@@ -122,7 +122,8 @@ object KilitCizici {
         val blok = dz.height + rp.textSize * 2.2f + esSat.size * vp.textSize * 1.5f + (if (vakit != null) vp.textSize * 1.5f else 0f)
         val merkez = if (Ayar.yer(c) == "alt") H * 0.78f else H * 0.52f
         var ust = merkez - blok / 2; val pay = fs * 2.2f
-        if (ust + blok > H * 0.86f) ust = H * 0.86f - blok
+        // En altta telefonun kilit simgesi ve kısayolları var; yazı onlara değmesin
+        if (ust + blok > H * 0.8f) ust = H * 0.8f - blok
         if (ust < H * 0.2f) ust = H * 0.2f // saatin olduğu üst bölgeye çıkmasın
         val bant = Paint().apply {
             shader = LinearGradient(0f, ust - pay, 0f, ust + blok + pay,

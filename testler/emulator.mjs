@@ -54,7 +54,7 @@ if (API >= 33) sh(`pm grant ${P} android.permission.POST_NOTIFICATIONS`);
 adb('logcat', '-c');
 
 // 1) İnternetsiz ilk açılış
-sh('svc wifi disable'); sh('svc data disable');
+sh('svc wifi disable'); sh('svc data disable'); sh('cmd connectivity airplane-mode enable');
 tamam(!!await kadar(() => !/1 received/.test(sh('ping -c1 -W2 8.8.8.8')), 40), 'internet kesildi'); await bekle(3000);
 saatKur('2026-12-29T09:00:00Z'); await bekle(1500);
 await ac(); await bekle(2500); cek('1-ilk-acilis-internetsiz');
@@ -66,7 +66,7 @@ await js("(async()=>{const s=document.getElementById('sehir');s.value='5';s.disp
 tamam(/seçimin değişmedi/.test(await js("document.getElementById('kilitNot').textContent")) && await js("document.getElementById('sehir').value") === '', 'internet yokken şehir seçimi geri alındı');
 
 // 2) Gerçek vakit indirme
-sh('svc wifi enable'); sh('svc data enable');
+sh('cmd connectivity airplane-mode disable'); sh('svc wifi enable'); sh('svc data enable');
 const net = await kadar(() => /1 received|1 packets received/.test(sh('ping -c1 -W2 8.8.8.8')) || js("fetch('https://matmehmed47-cmyk.github.io/gunun-ayeti/surum.txt').then(r=>r.ok,()=>false)"), 60);
 if (tamam(!!net, 'internet geri geldi')) {
   await js("(async()=>{const i=[...document.getElementById('sehir').options].findIndex(o=>o.text==='İstanbul');const s=document.getElementById('sehir');s.selectedIndex=i;s.dispatchEvent(new Event('change'));})()");
