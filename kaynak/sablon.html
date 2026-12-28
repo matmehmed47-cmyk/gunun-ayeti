@@ -460,7 +460,7 @@ function siradakiVakit() {
   return null;
 }
 async function vakitIndir(id) {
-  const r = await fetch(VAKIT_URL + id + '.json', { cache: 'no-cache' });
+  const r = await Promise.race([fetch(VAKIT_URL + id + '.json', { cache: 'no-cache' }), new Promise((_, j) => setTimeout(() => j(new Error('yavaş')), 20000))]);
   if (!r.ok) throw new Error(r.status);
   const v = await r.json(); if (!vakitGecerli(v)) throw new Error('bozuk');
   if (ANDROID && !window.Android.vakitKaydet(JSON.stringify(v))) throw new Error('kaydedilemedi');

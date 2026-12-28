@@ -32,6 +32,9 @@ async function js(expression) { const r = await gonder('Runtime.evaluate', { exp
 async function ac() { sh(`am start -W -n ${E}`); await baglan(); await kadar(() => js("document.readyState==='complete' && !!document.getElementById('metin').textContent")); }
 const onde = () => /net\.gununayeti\.AnaEkran/.test(sh('dumpsys activity activities | grep -E "mResumedActivity|ResumedActivity|topResumedActivity"'));
 const saatKur = iso => { sh(`date -u @${Math.floor(Date.parse(iso) / 1000)}`); };
+const ekranYazi = () => { sh('uiautomator dump /sdcard/e.xml'); return sh('cat /sdcard/e.xml'); };
+const bas = async re => { const m = await kadar(() => { const n = ekranYazi().match(/<node [^>]*>/g) || []; return n.find(x => re.test((x.match(/ text="([^"]*)"/) || [])[1] || '') ); }, 15); if (!m) return false; const [a, b, c, d] = m.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/).slice(1).map(Number); sh(`input tap ${(a + c) >> 1} ${(b + d) >> 1}`); await bekle(2500); return true; };
+const kilitle = async ad => { sh('input keyevent KEYCODE_SLEEP'); await bekle(3000); sh('input keyevent KEYCODE_WAKEUP'); await bekle(3000); cek(ad); const k = /mDreamingLockscreen=true|isKeyguardShowing=true|mShowingLockscreen=true|showing=true/.test(sh('dumpsys window') + sh('dumpsys activity activities | grep -i keyguard')); sh('wm dismiss-keyguard'); await bekle(2000); return k; };
 const alarmVar = () => { const t = sh('dumpsys alarm'); return t.includes(`${P}/net.gununayeti.EzanAlici`); };
 const bildirimler = () => { const t = sh('dumpsys notification --noredact'); const b = t.indexOf('Notification List'); return b < 0 ? t : t.slice(b, b + 40000); };
 const servis = () => sh(`dumpsys activity services ${P}`);
@@ -40,6 +43,7 @@ const API = +sh('getprop ro.build.version.sdk'); console.log('Android API', API,
 adb('root'); await bekle(4000); adb('wait-for-device');
 sh('settings put global auto_time 0'); sh('settings put global auto_time_zone 0');
 if (!sh('getprop persist.sys.timezone').includes('Istanbul')) { sh('setprop persist.sys.timezone Europe/Istanbul'); }
+sh('locksettings set-disabled false');
 sh('settings put system screen_off_timeout 1800000'); sh('svc power stayon true'); sh('input keyevent 82');
 
 // Eski (linkten kurulan) uygulama ile yan yana
@@ -50,19 +54,20 @@ if (API >= 33) sh(`pm grant ${P} android.permission.POST_NOTIFICATIONS`);
 adb('logcat', '-c');
 
 // 1) İnternetsiz ilk açılış
-sh('svc wifi disable'); sh('svc data disable'); await bekle(3000);
+sh('svc wifi disable'); sh('svc data disable');
+tamam(!!await kadar(() => !/1 received/.test(sh('ping -c1 -W2 8.8.8.8')), 40), 'internet kesildi'); await bekle(3000);
 saatKur('2026-12-29T09:00:00Z'); await bekle(1500);
 await ac(); await bekle(2500); cek('1-ilk-acilis-internetsiz');
 tamam(await js("document.getElementById('gun').textContent") === 'Bugün · 55. gün / 400', 'internetsiz açılışta bugünün ayeti', await js("document.getElementById('gun').textContent"));
 tamam(await js("(async()=>{await document.fonts.ready;return document.fonts.check('16px Literata')&&document.fonts.check('16px Figtree')&&[...document.fonts].every(f=>f.status==='loaded')})()"), 'yazı tipleri paketten geldi');
 tamam(await js("document.getElementById('sehir').options.length") === 83, 'il listesi internetsiz geldi');
 tamam(await js("document.documentElement.scrollWidth<=innerWidth"), 'yana taşma yok');
-await js("(async()=>{const s=document.getElementById('sehir');s.value='5';s.dispatchEvent(new Event('change'));})()"); await bekle(3500);
+await js("(async()=>{const s=document.getElementById('sehir');s.value='5';s.dispatchEvent(new Event('change'));})()"); await kadar(() => js("/değişmedi|^Tamam/.test(document.getElementById('kilitNot').textContent)"), 25);
 tamam(/seçimin değişmedi/.test(await js("document.getElementById('kilitNot').textContent")) && await js("document.getElementById('sehir').value") === '', 'internet yokken şehir seçimi geri alındı');
 
 // 2) Gerçek vakit indirme
 sh('svc wifi enable'); sh('svc data enable');
-const net = await kadar(() => /1 received|1 packets received/.test(sh('ping -c1 -W2 8.8.8.8')) || js("fetch('https://matmehmed47-cmyk.github.io/gunun-ayeti/surum.txt').then(r=>r.ok)"), 60);
+const net = await kadar(() => /1 received|1 packets received/.test(sh('ping -c1 -W2 8.8.8.8')) || js("fetch('https://matmehmed47-cmyk.github.io/gunun-ayeti/surum.txt').then(r=>r.ok,()=>false)"), 60);
 if (tamam(!!net, 'internet geri geldi')) {
   await js("(async()=>{const i=[...document.getElementById('sehir').options].findIndex(o=>o.text==='İstanbul');const s=document.getElementById('sehir');s.selectedIndex=i;s.dispatchEvent(new Event('change'));})()");
   const g = await kadar(() => js("/^Tamam/.test(document.getElementById('kilitNot').textContent)&&document.querySelectorAll('.vk-satir').length===6"), 30);
@@ -133,7 +138,13 @@ const secici = await kadar(() => !onde() && sh('dumpsys activity activities | gr
 tamam(!!secici, 'canlı duvar kağıdı ekranı açıldı', secici || '');
 sh('input keyevent KEYCODE_BACK'); await bekle(2500); await ac();
 tamam(await js('Android.canliMi()') === false && await js('Android.simdiUygula()') === 'tamam', 'vazgeçince ayarlar değişmedi');
-sh('input keyevent KEYCODE_SLEEP'); await bekle(2000); sh('input keyevent KEYCODE_WAKEUP'); await bekle(2500); cek('8-kilit-ekrani'); sh('wm dismiss-keyguard'); await bekle(1500);
+tamam(await kilitle('8-kilit-ekrani'), 'kilit ekranı görüldü');
+// Bu kez gerçekten kur
+await ac(); await js("document.getElementById('canliDuvar').click()"); await kadar(() => !onde(), 80); await bekle(3000);
+tamam(await bas(/^set wallpaper$/i), 'canlı duvar kağıdı onaylandı'); await bas(/lock screen/i); await bekle(4000); await ac();
+tamam(await js('Android.canliMi()') === true, 'canlı duvar kağıdı kilit ekranında kurulu'); tamam(await js('Android.simdiUygula()') === 'canli', 'günlük iş canlıyı ezmiyor');
+sh('input keyevent KEYCODE_HOME'); await kilitle('8b-canli-kilit'); sh('input keyevent KEYCODE_HOME'); await bekle(1500); cek('8c-canli-ana-ekran');
+await ac(); tamam(await js('Android.canliKapat()') === 'tamam' && await js('Android.canliMi()') === false, 'kendi fotoğrafına dönüldü'); sh('input keyevent KEYCODE_HOME'); await kilitle('8d-geri-donus');
 
 // 9) Paylaşma ve kaydetme
 await ac(); await js("document.getElementById('paylas').click()"); await bekle(6000); cek('9-paylas'); tamam(!onde(), 'paylaşma menüsü açıldı');
