@@ -15,7 +15,7 @@
     <!-- Eski (linkten kurulan) uygulama da yüklüyse "ezanı yalnız birinde aç" uyarısı gösterilir -->
     <queries><package android:name="net.gununayeti" /></queries>
     <application
-        android:label="Günün Ayeti"
+        android:label="${ad}"
         android:icon="@mipmap/ic_launcher"
         android:theme="@style/Tema"
         android:allowBackup="false"
@@ -34,7 +34,7 @@
         </activity>
         <service
             android:name=".CanliDuvar"
-            android:label="Günün Ayeti"
+            android:label="${ad}"
             android:exported="true"
             android:permission="android.permission.BIND_WALLPAPER">
             <intent-filter><action android:name="android.service.wallpaper.WallpaperService" /></intent-filter>

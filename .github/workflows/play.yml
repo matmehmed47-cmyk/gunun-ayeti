@@ -41,15 +41,22 @@ jobs:
           gradle -p android bundleRelease --no-daemon
           cp android/app/build/outputs/bundle/release/app-release.aab gunun-ayeti-play.aab
           cp android/app/build/outputs/apk/deneme/app-deneme.apk deneme.apk
-          rm -f "$IMZA_DOSYA"; ls -la gunun-ayeti-play.aab deneme.apk
+          # Hocam'ın telefonu için: Play sürümünün aynısı, ayrı uygulama
+          UYGULAMA_KIMLIK=net.gununayeti.deneme UYGULAMA_ADI='Günün Ayeti Deneme' SURUM_ADI='D.${{ github.run_number }}' gradle -p android assembleRelease --no-daemon
+          cp android/app/build/outputs/apk/release/app-release.apk gunun-ayeti-deneme.apk
+          rm -f "$IMZA_DOSYA"; ls -la *.aab *.apk
       - name: Pakette ne var
         run: |
           A=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)/aapt2
           $A dump badging deneme.apk | grep -E "^package|sdkVersion|targetSdk|uses-permission"
+          $A dump badging gunun-ayeti-deneme.apk | grep "^package: name='net.gununayeti.deneme'"
+          $A dump badging gunun-ayeti-deneme.apk | grep "^application-label:'Günün Ayeti Deneme'"
+          if $A dump badging gunun-ayeti-deneme.apk | grep application-debuggable; then echo "hata ayıklamaya açık"; exit 1; fi
+          if $(dirname $A)/apksigner verify --print-certs gunun-ayeti-deneme.apk | grep -i "Android Debug"; then echo "yanlış imza"; exit 1; fi
           if unzip -p deneme.apk 'assets/www/*.html' | grep -E "\.apk|android-surum|fonts\.g"; then echo "Play'de olmaması gereken içerik"; exit 1; fi
           if $A dump permissions deneme.apk | grep -E "USE_EXACT_ALARM|MEDIA_PLAYBACK|IGNORE_BATTERY|INSTALL_PACKAGES"; then echo "istenmeyen izin"; exit 1; fi
       - uses: actions/upload-artifact@v4
-        with: { name: play, path: "*play.aab\ndeneme.apk" }
+        with: { name: play, path: "*play.aab\n*deneme.apk" }
 
   dene:
     needs: derle
@@ -81,3 +88,16 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: 'ekranlar-${{ matrix.api }}', path: ekranlar }
+
+  # Bütün denemeler yeşilse deneme uygulamasını indirme linkine koyar. "android" sürümüne ve siteye dokunmaz.
+  link:
+    needs: [derle, dene]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: play }
+      - env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}' }
+        run: |
+          gh release view play-deneme >/dev/null 2>&1 || gh release create play-deneme --target play --prerelease --latest=false --title "Günün Ayeti Deneme" --notes "Play sürümünün telefon denemesi. Ayrı uygulama olarak kurulur, mevcut Günün Ayeti'ne dokunmaz."
+          gh release upload play-deneme gunun-ayeti-deneme.apk --clobber

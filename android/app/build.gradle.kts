@@ -8,7 +8,9 @@ android {
     compileSdk = 36
     defaultConfig {
         // Play sürümü: link sürümünden (net.gununayeti) ayrı uygulama. Play'e yüklendikten sonra bir daha değişmez.
-        applicationId = "net.gununayeti.app"
+        // Hocam'ın telefon denemesi ayrı kimlik ve adla derlenir (play.yml), Play'deki uygulamayla karışmaz.
+        applicationId = System.getenv("UYGULAMA_KIMLIK") ?: "net.gununayeti.app"
+        manifestPlaceholders["ad"] = System.getenv("UYGULAMA_ADI") ?: "Günün Ayeti"
         minSdk = 26
         targetSdk = 36
         versionCode = (System.getenv("SURUM_KODU") ?: "1").toInt()
