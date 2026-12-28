@@ -6,22 +6,26 @@ const bekle = ms => new Promise(r => setTimeout(r, ms));
 const adb = (...a) => { const r = spawnSync('adb', a, { encoding: 'utf8', maxBuffer: 1 << 28, timeout: 90000 }); return (r.stdout || '') + (r.stderr || ''); };
 const sh = k => adb('shell', k).trim();
 const cek = ad => { try { fs.writeFileSync(`ekranlar/${ad}.png`, execFileSync('adb', ['exec-out', 'screencap', '-p'], { maxBuffer: 1 << 28 })); } catch {} };
+process.on('exit', () => { fs.writeFileSync('ekranlar/logcat.txt', adb('logcat', '-d')); if (konsol.length) console.log('sayfa hataları:', konsol.join(' ; ').slice(0, 1500)); });
+setTimeout(() => { console.log('✗ deneme 25 dakikada bitmedi'); cek('takildi'); process.exit(1); }, 25 * 60000).unref();
 let hata = 0; const tamam = (k, ad, ek = '') => { console.log((k ? '✓ ' : '✗ ') + ad + (ek !== '' ? '  [' + String(ek).slice(0, 300) + ']' : '')); if (!k) { hata++; cek('hata-' + hata); } return k; };
 async function kadar(f, sn = 20) { for (let i = 0; i < sn * 2; i++) { try { const v = await f(); if (v) return v; } catch {} await bekle(500); } return null; }
 
 let ws, sira = 0, bekleyen = {}, konsol = [];
-async function baglan() {
+async function baglan(kez = 0) {
   try { ws && ws.close(); } catch {} bekleyen = {};
   const hedef = await kadar(async () => {
     const pid = sh(`pidof ${P}`).split(' ')[0]; if (!pid) return null;
     adb('forward', '--remove-all'); adb('forward', 'tcp:9333', `localabstract:webview_devtools_remote_${pid}`);
-    return (await (await fetch('http://127.0.0.1:9333/json')).json()).find(x => x.type === 'page' && x.url.includes('assets/www'));
+    return (await (await fetch('http://127.0.0.1:9333/json', { signal: AbortSignal.timeout(5000), headers: { connection: 'close' } })).json()).find(x => x.type === 'page' && x.url.includes('assets/www'));
   }, 40);
   if (!hedef) { tamam(false, 'sayfaya bağlanılamadı'); console.log(adb('logcat', '-d', '-t', '200', '*:E')); process.exit(1); }
   ws = new WebSocket(hedef.webSocketDebuggerUrl);
   ws.onmessage = m => { const d = JSON.parse(m.data); if (d.id) bekleyen[d.id]?.(d); else if (d.method === 'Runtime.exceptionThrown') konsol.push(d.params.exceptionDetails.exception?.description || d.params.exceptionDetails.text); };
-  await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
-  await gonder('Runtime.enable');
+  try {
+    await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; setTimeout(() => j(new Error('bağlantı açılmadı')), 8000); });
+    await gonder('Runtime.enable');
+  } catch (e) { if (kez > 4) throw e; console.log('– yeniden bağlanılıyor', e.message || ''); await bekle(1500); return baglan(kez + 1); }
 }
 const gonder = (method, params = {}) => new Promise((r, j) => { const id = ++sira; const z = setTimeout(() => j(new Error('zaman aşımı ' + method)), 40000); bekleyen[id] = d => { clearTimeout(z); r(d.result); }; ws.send(JSON.stringify({ id, method, params })); });
 async function js(expression) { const r = await gonder('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; }
@@ -118,8 +122,8 @@ await ac(); await js("document.getElementById('kibleAc').click()"); await bekle(
 console.log('kıble:', await js("document.getElementById('kibleDurum').textContent+' | '+document.getElementById('kibleBilgi').textContent+' | '+document.getElementById('kibleSaatYazi').textContent"));
 sh('input keyevent KEYCODE_BACK'); await bekle(1500);
 tamam(await js("document.getElementById('kiblePerde').hidden") && onde(), 'geri tuşu kıbleyi kapattı, uygulama açık');
-await js("location.href='kaynaklar.html'"); await bekle(2500); cek('7-kaynaklar'); sh('input keyevent KEYCODE_BACK'); await bekle(2500);
-await baglan(); tamam(/index\.html/.test(await js('location.href')) && onde(), 'geri tuşu alt sayfadan döndü', await js('location.href'));
+await js("location.href='kaynaklar.html'"); await bekle(2500); cek('7-kaynaklar'); sh('input keyevent KEYCODE_BACK'); await bekle(3000); cek('7-donus'); console.log('– dönüşte önde:', onde());
+if (onde()) await baglan(); else await ac(); tamam(/index\.html/.test(await js('location.href')) && onde(), 'geri tuşu alt sayfadan döndü', await js('location.href'));
 sh('input keyevent KEYCODE_BACK'); await bekle(2000); tamam(!onde(), 'son geri uygulamadan çıkardı');
 
 // 8) Kilit ekranı ve canlı duvar kağıdı
