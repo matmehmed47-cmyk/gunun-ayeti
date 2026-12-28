@@ -3,7 +3,7 @@ import json, sys
 kok, cikti, bas, oniz = sys.argv[1:5]
 surum = sys.argv[5] if len(sys.argv) > 5 else '0'
 ay = json.load(open(kok + '/veri/sirali.json', encoding='utf-8'))
-veri = json.dumps([{k: a[k] for k in ('ref', 'sure', 'konu', 'meal')} for a in ay], ensure_ascii=False).replace('</', '<\\/')
+veri = json.dumps([{k: a[k] for k in ('ref', 'sure', 'konu', 'meal', 'kaynak') if k in a} for a in ay], ensure_ascii=False).replace('</', '<\\/')
 t = open(kok + '/kaynak/sablon.html', encoding='utf-8').read()
 es = json.dumps([s.split('|') for s in open(kok + '/veri/esmalar.txt', encoding='utf-8').read().splitlines() if s.strip()], ensure_ascii=False)
 t = t.replace('/*ESMA*/[]', es)

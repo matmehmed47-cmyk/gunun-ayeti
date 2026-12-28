@@ -334,7 +334,7 @@ function ayetGoster(i) {
   $('gun').textContent = (i === bugunNo() ? 'Bugün · ' : '') + `${(i % AYETLER.length) + 1}. gün / ${AYETLER.length}` + (tur ? ` · ${tur + 1}. tur` : '');
   $('konu').textContent = a.konu;
   $('metin').textContent = a.meal;
-  $('ref').textContent = refYazi(a);
+  $('ref').textContent = refYazi(a) + (a.kaynak ? ` (${a.kaynak})` : '');
   { const e = ESMALAR[((i % ESMALAR.length) + ESMALAR.length) % ESMALAR.length]; const p = $('esma'); p.replaceChildren(); if (e) { p.append('Günün esması: '); const b = document.createElement('b'); b.textContent = e[0]; p.append(b, ' · ' + e[1]); } }
   $('fav').setAttribute('aria-pressed', favs.includes(a.ref));
   $('fav').querySelector('span').textContent = favs.includes(a.ref) ? 'Favorilerde' : 'Favori';
@@ -411,7 +411,7 @@ async function kartCiz(a) {
   x.fillStyle = '#c9a24e'; x.font = '500 38px Figtree, sans-serif';
   x.fillText(refYazi(a), W / 2, H - 170);
   x.fillStyle = 'rgba(242,239,230,.55)'; x.font = '400 28px Figtree, sans-serif';
-  x.fillText('Elmalılı Hamdi Yazır meali', W / 2, H - 118);
+  x.fillText(a.kaynak || 'Elmalılı Hamdi Yazır meali', W / 2, H - 118);
   return c;
 }
 async function paylas() {
