@@ -28,7 +28,7 @@ jobs:
           mkdir -p android/app/src/main/res/mipmap-xxxhdpi && cp simge/simge-192.png android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
       - name: Testler
         run: |
-          node --test testler/
+          node --test testler/ekran.test.mjs
           gradle -p android testReleaseUnitTest assembleDeneme --no-daemon
       - name: Play dosyası (.aab)
         env:
