@@ -18,12 +18,7 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import android.util.DisplayMetrics
 import android.view.WindowManager
-import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
-import java.time.LocalDate
-import java.time.ZoneId
-import java.time.temporal.ChronoUnit
 
 object Ayar {
     private fun p(c: Context) = c.getSharedPreferences("ga", Context.MODE_PRIVATE)
@@ -31,9 +26,20 @@ object Ayar {
     fun otomatikKoy(c: Context, v: Boolean) = p(c).edit().putBoolean("otomatik", v).apply()
     fun yer(c: Context) = p(c).getString("yer", "alt") ?: "alt"
     fun yerKoy(c: Context, v: String) = p(c).edit().putString("yer", v).apply()
-    /** Canlı duvar kağıdı seçildi mi (seçiliyse sabit kilit resmi konmaz). */
-    fun canli(c: Context) = p(c).getBoolean("canli", false)
-    fun canliKoy(c: Context, v: Boolean) = p(c).edit().putBoolean("canli", v).apply()
+    /** Canlı duvar kağıdı telefonda gerçekten kurulunca true olur (CanliDuvar yazar); "Kendi fotoğrafım" false yapar. */
+    private fun canli(c: Context) = p(c).getBoolean("canli", false)
+    fun canliKoy(c: Context, v: Boolean) = p(c).edit().putBoolean("canli", v).commit()
+    /** Kullanıcı "Canlı duvar kağıtları"na bastı, telefonun ekranında onaylaması bekleniyor. Vazgeçerse hiçbir ayar değişmez. */
+    fun canliIstendi(c: Context) = p(c).getBoolean("canliIstendi", false)
+    fun canliIstendiKoy(c: Context, v: Boolean) = p(c).edit().putBoolean("canliIstendi", v).commit()
+    fun canliKurulu(c: Context) = WallpaperManager.getInstance(c).wallpaperInfo?.packageName == c.packageName
+    /** Kilit ekranında şu an gerçekten bizim canlı duvar kağıdımız mı var? Ayara değil telefona bakar. */
+    fun canliGercek(c: Context): Boolean = try {
+        val wm = WallpaperManager.getInstance(c)
+        if (Build.VERSION.SDK_INT >= 34 && wm.getWallpaperId(WallpaperManager.FLAG_LOCK) > 0)
+            wm.getWallpaperInfo(WallpaperManager.FLAG_LOCK)?.packageName == c.packageName
+        else canliKurulu(c) && (Build.VERSION.SDK_INT >= 34 || canli(c))
+    } catch (e: Exception) { false }
     fun canliSira(c: Context) = p(c).getInt("canliSira", 0)
     fun canliSiraArtir(c: Context) = p(c).edit().putInt("canliSira", canliSira(c) + 1).apply()
     /** Yazı büyüklüğü: 0 Normal, 1 Büyük, 2 Çok büyük, 3 En büyük, 4 Dev. Sadece yazılar büyür, fotoğraf aynı kalır. */
@@ -44,24 +50,6 @@ object Ayar {
 
 /** Kullanıcının fotoğrafı + bugünün ayeti → kilit ekranı. Web sürümündeki kilitCiz() ile aynı düzen. */
 object KilitCizici {
-    /** Bugün: (meal, ref, esma, ust etiketi, ramazan mı). Önce siteden gelen bilgi, yoksa uygulamanın içindeki liste. */
-    private data class Gun(val meal: String, val ref: String, val esma: String, val ust: String, val ramazan: Boolean)
-
-    private fun bugunku(c: Context): Gun {
-        Icerik.bugun(c)?.let { g ->
-            if (g.optString("meal").isNotEmpty())
-                return Gun(g.getString("meal"), g.optString("ref"), g.optString("esma"), g.optString("ust"), g.optBoolean("ramazan"))
-        }
-        val ayar = JSONObject(c.assets.open("www/ayar.json").bufferedReader().readText())
-        val liste = JSONArray(c.assets.open("www/sirali.json").bufferedReader().readText())
-        val bas = LocalDate.parse(ayar.getString("baslangic"))
-        val bugun = LocalDate.now(ZoneId.of("Europe/Istanbul"))
-        val gun = maxOf(0L, ChronoUnit.DAYS.between(bas, bugun)).toInt()
-        val a = liste.getJSONObject(gun % liste.length())
-        val ayetNo = a.getString("ref").substringAfter(':')
-        return Gun(a.getString("meal"), "${a.getString("sure")} Suresi, $ayetNo. ayet", "", "", false)
-    }
-
     private fun ekranBoyu(c: Context): Pair<Int, Int> {
         val wm = c.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val (w, h) = if (Build.VERSION.SDK_INT >= 30) {
@@ -97,7 +85,7 @@ object KilitCizici {
             cv.drawRect(Rect(0, 0, W, H), p)
         }
         if (!yazili) return
-        val gun = bugunku(c); val meal = gun.meal; val ref = gun.ref
+        val gun = Icerik.bugun(c); val meal = gun.meal; val ref = gun.ref
         val gen = (W * 0.8f).toInt()
         val k = Ayar.boyutKat(c)
         val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -122,18 +110,16 @@ object KilitCizici {
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             setShadowLayer(W * 0.012f, 0f, 0f, Color.argb(150, 0, 0, 0))
         }
-        val vakit = if (gun.ramazan) Vakit.ramazanSatiri(c) else Vakit.siradaki(c)?.let { "${it.first} ${it.second}" }
+        val vakit = Vakit.siradaki(c)?.let { "${it.first} ${it.second}" }
         val vp = TextPaint(rp).apply { textSize = rp.textSize * 0.92f; typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL) }
         val ep = TextPaint(vp).apply { color = Color.argb(235, 255, 255, 255); typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL) }
-        val esma = gun.esma.ifEmpty { null }; val ustYazi = gun.ust.ifEmpty { null }
+        val esma = gun.esma
         // Esma sığmıyorsa küçültmek yerine iki satıra böl: ad / anlam
         val esSat = when {
-            esma == null -> emptyList()
             ep.measureText(esma) > W * 0.9f / 0.85f && esma.contains(" · ") -> esma.split(" · ")
             else -> listOf(esma)
         }
-        val ustPay = if (ustYazi != null) rp.textSize * 1.8f else 0f
-        val blok = ustPay + dz.height + rp.textSize * 2.2f + esSat.size * vp.textSize * 1.5f + (if (vakit != null) vp.textSize * 1.5f else 0f)
+        val blok = dz.height + rp.textSize * 2.2f + esSat.size * vp.textSize * 1.5f + (if (vakit != null) vp.textSize * 1.5f else 0f)
         val merkez = if (Ayar.yer(c) == "alt") H * 0.78f else H * 0.52f
         var ust = merkez - blok / 2; val pay = fs * 2.2f
         if (ust + blok > H * 0.86f) ust = H * 0.86f - blok
@@ -144,8 +130,7 @@ object KilitCizici {
                 floatArrayOf(0f, .22f, .78f, 1f), Shader.TileMode.CLAMP)
         }
         cv.drawRect(0f, ust - pay, W.toFloat(), ust + blok + pay, bant)
-        if (ustYazi != null) cv.drawText(ustYazi, W / 2f, ust + rp.textSize, rp)
-        val my = ust + ustPay
+        val my = ust
         cv.save(); cv.translate((W - gen) / 2f, my); dz.draw(cv); cv.restore()
         var sy = my + dz.height + rp.textSize * 1.6f
         cv.drawText(ref, W / 2f, sy, rp)
@@ -153,11 +138,12 @@ object KilitCizici {
         if (vakit != null) { sy += vp.textSize * 1.5f; val vk = TextPaint(vp); while (vk.measureText(vakit) > W * 0.9f && vk.textSize > 8f) vk.textSize *= 0.95f; cv.drawText(vakit, W / 2f, sy, vk) }
     }
 
-    fun uygula(c: Context) {
-        if (Ayar.canli(c)) return // canlı duvar kağıdı kendi çiziyor
+    /** Kilit ekranına koyar. Canlı duvar kağıdı kuruluysa (o kendi çizer) dokunmaz ve false döner; zorla = kendi fotoğrafına dönüş. */
+    @Synchronized fun uygula(c: Context, zorla: Boolean = false): Boolean {
+        if (!zorla && Ayar.canliGercek(c)) return false
         val bmp = ciz(c)
         val wm = WallpaperManager.getInstance(c)
-        wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_LOCK)
-        bmp.recycle()
+        try { wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_LOCK) } finally { bmp.recycle() }
+        return true
     }
 }

@@ -1,5 +1,6 @@
 package net.gununayeti
 
+import android.Manifest
 import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -9,8 +10,10 @@ import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
@@ -25,91 +28,147 @@ import android.os.VibratorManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
-import java.time.LocalTime
-import java.time.ZoneId
 
 /**
  * Ezan: kullanıcının açtığı vakitlerde (İmsak, Öğle, İkindi, Akşam, Yatsı) seçtiği sesi kısa çalar.
- * Her ezan çalınca bir sonrakinin alarmı kurulur (zincir); vakitler her gün Diyanet verisinden okunur.
- * Telefon sessiz/titreşimdeyse sadece titrer. Güneş vaktinde hiçbir şey olmaz.
+ * Her ezan çalınca bir sonrakinin alarmı kurulur (zincir). Zincir günlük iş, açılış ve uygulama girişinde de yeniden kurulur.
+ * Kesin alarm izni varsa ses tam vaktinde çalar; yoksa sıradan bildirim gösterilir (gecikebilir, ekranda uyarılır).
  */
 object Ezan {
     /** Vakit sıraları (Vakit.ADLAR içinde): 0 İmsak, 2 Öğle, 3 İkindi, 4 Akşam, 5 Yatsı. 1 (Güneş) yok. */
     val VAKITLER = intArrayOf(0, 2, 3, 4, 5)
     const val EN_UZUN_MS = 25_000L      // seçilen ses daha uzunsa burada yavaşça kısılır
-    private val TR = ZoneId.of("Europe/Istanbul")
     private fun p(c: Context) = c.getSharedPreferences("ezan", Context.MODE_PRIVATE)
 
     fun acik(c: Context, i: Int) = p(c).getBoolean("acik$i", false)
-    fun acikKoy(c: Context, i: Int, v: Boolean) { p(c).edit().putBoolean("acik$i", v).apply(); kur(c) }
+    fun acikKoy(c: Context, i: Int, v: Boolean) {
+        p(c).edit().putBoolean("acik$i", v).commit()
+        // Yeni açılan vakit az önce girdiyse hemen çalmaya başlamasın
+        if (v) simdidenBasla(c)
+        kur(c)
+    }
     fun herhangiAcik(c: Context) = VAKITLER.any { acik(c, it) }
+
+    /** En son çalınan (ya da bilerek geçilen) ezanın zamanı. */
+    private fun sonCalan(c: Context): LocalDateTime? = p(c).getLong("sonCalan", 0).let { if (it == 0L) null else LocalDateTime.ofInstant(Instant.ofEpochMilli(it), Vakit.TR) }
+    fun calindi(c: Context, ms: Long) { p(c).edit().putLong("sonCalan", ms).commit() }
+    fun simdidenBasla(c: Context) = calindi(c, System.currentTimeMillis())
 
     fun sesDosya(c: Context, i: Int) = File(File(c.filesDir, "ezan").apply { mkdirs() }, "$i.ses")
     fun sesAdi(c: Context, i: Int): String = if (sesDosya(c, i).exists()) p(c).getString("ad$i", "Seçilen ses") ?: "" else ""
-    fun sesKaydet(c: Context, i: Int, veri: ByteArray, ad: String) { sesDosya(c, i).writeBytes(veri); p(c).edit().putString("ad$i", ad).apply() }
+    /** Sesi geçici dosyaya yazıp çalınabildiğini dener; bozuk dosya kaydedilmez, eskisi kalır. */
+    fun sesKaydet(c: Context, i: Int, veri: ByteArray, ad: String): Boolean {
+        val gecici = File(sesDosya(c, i).parentFile, "$i.tmp")
+        try {
+            gecici.writeBytes(veri)
+            val mp = MediaPlayer()
+            try { mp.setDataSource(gecici.path); mp.prepare() } finally { mp.release() }
+            sesDosya(c, i).delete()
+            if (!gecici.renameTo(sesDosya(c, i))) return false
+            p(c).edit().putString("ad$i", ad).apply()
+            return true
+        } catch (e: Exception) { return false } finally { gecici.delete() }
+    }
     fun sesSil(c: Context, i: Int) { sesDosya(c, i).delete(); p(c).edit().remove("ad$i").apply() }
 
-    private fun vakitler(c: Context): JSONObject? = try { JSONObject(File(c.filesDir, "vakit.json").readText()).optJSONObject("gunler") } catch (e: Exception) { null }
-
-    /** Açık vakitlerden sıradaki: (vakit sırası, zamanı). Önümüzdeki 3 güne bakar. */
-    fun siradaki(c: Context, sonra: LocalDateTime = LocalDateTime.now(TR)): Pair<Int, LocalDateTime>? {
-        val g = vakitler(c) ?: return null
-        for (ek in 0..3) {
-            val gun: LocalDate = sonra.toLocalDate().plusDays(ek.toLong())
-            val dz = g.optJSONArray(gun.toString()) ?: continue
-            for (i in VAKITLER) {
-                if (i >= dz.length() || !acik(c, i)) continue
-                val t = gun.atTime(LocalTime.parse(dz.getString(i)))
-                if (t.isAfter(sonra)) return i to t
-            }
-        }
-        return null
-    }
+    private fun siradaki(c: Context): Pair<Int, LocalDateTime>? =
+        Zincir.siradaki(Vakit.gunler(c), VAKITLER.filter { acik(c, it) }.toSet(), LocalDateTime.now(Vakit.TR), sonCalan(c))
 
     private fun alarmNiyeti(c: Context, i: Int = -1, ms: Long = 0) = PendingIntent.getBroadcast(c, 51,
         Intent(c, EzanAlici::class.java).putExtra("vakit", i).putExtra("zaman", ms),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
-    /** Sıradaki ezanın alarmını kurar (öncekini siler). Vakit, ayar ya da şehir değişince ve her ezandan sonra çağrılır. */
-    fun kur(c: Context) {
-        val am = c.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        am.cancel(alarmNiyeti(c))
+    /** Sıradaki ezanın alarmını kurar (öncekini siler). Kaçmış ezan varsa alarm hemen gelir. */
+    @Synchronized fun kur(c: Context) {
+        (c.getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(alarmNiyeti(c))
         val (i, t) = siradaki(c) ?: return
-        val ms = t.atZone(TR).toInstant().toEpochMilli()
-        val pi = alarmNiyeti(c, i, ms)
-        val tam = Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
-        if (tam) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, ms, pi)
-        else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, ms, pi)
+        val ms = t.atZone(Vakit.TR).toInstant().toEpochMilli()
+        Vakit.alarm(c, ms, alarmNiyeti(c, i, ms))
     }
 
-    /** Uygulamadaki kart için durum: her vakit açık mı, ses adı ve sıradaki ezan. */
+    /** Uygulamadaki kart için durum: vakitler açık mı, ses adları, sıradaki ezan ve ezanı engelleyebilecek her şey. */
     fun durum(c: Context): String {
         val acik = JSONArray(); val ad = JSONArray()
         for (i in 0..5) { acik.put(acik(c, i)); ad.put(sesAdi(c, i)) }
-        val s = siradaki(c)
+        val simdi = LocalDateTime.now(Vakit.TR)
+        val s = Zincir.siradaki(Vakit.gunler(c), VAKITLER.filter { acik(c, it) }.toSet(), simdi, simdi)
         return JSONObject().put("acik", acik).put("ad", ad)
             .put("siradaki", if (s == null) "" else "${Vakit.ADLAR[s.first]} ${"%02d:%02d".format(s.second.hour, s.second.minute)}")
-            .put("gun", if (s == null) "" else s.second.toLocalDate().toString())
+            .put("gunKaldi", Vakit.gunKaldi(c))
+            .put("kesin", Vakit.kesinAlarm(c))
+            .put("bildirim", bildirimAcik(c))
+            .put("uyutma", Build.VERSION.SDK_INT >= 30 && !c.packageManager.isAutoRevokeWhitelisted)
+            .put("eskiUygulama", try { c.packageManager.getPackageInfo("net.gununayeti", 0); true } catch (e: Exception) { false })
             .toString()
     }
 
-    /** Bugünkü vakit saati "HH:MM" (bildirimde gösterilir). */
-    fun bugunSaat(c: Context, i: Int): String? = try { vakitler(c)?.optJSONArray(LocalDate.now(TR).toString())?.getString(i) } catch (e: Exception) { null }
+    fun bildirimAcik(c: Context) = (c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).areNotificationsEnabled() &&
+        (Build.VERSION.SDK_INT < 33 || c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
 
-    fun cal(c: Context, i: Int, deneme: Boolean) {
-        val n = Intent(c, EzanServisi::class.java).putExtra("vakit", i).putExtra("deneme", deneme)
-        if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(n) else c.startService(n)
+    /** Vakit saati "HH:MM" (bildirimde gösterilir). */
+    fun saat(c: Context, i: Int, ms: Long): String? {
+        val gun = if (ms > 0) Instant.ofEpochMilli(ms).atZone(Vakit.TR).toLocalDate() else LocalDate.now(Vakit.TR)
+        return Vakit.gunler(c)[gun.toString()]?.getOrNull(i)
+    }
+
+    /** Vaktinde gelen ezan: ses servisi. Android buna yalnız kesin alarmla uyandırıldığında izin verir. */
+    fun cal(c: Context, i: Int, ms: Long) { c.startForegroundService(Intent(c, EzanServisi::class.java).putExtra("vakit", i).putExtra("zaman", ms)) }
+    /** "Dene" düğmesi: uygulama ekrandayken çalar, özel izin gerekmez. */
+    fun dene(c: Context, i: Int) { c.startService(Intent(c, EzanServisi::class.java).putExtra("vakit", i).putExtra("deneme", true)) }
+
+    // ---- Bildirimler ----
+    fun kanallar(c: Context) {
+        val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.createNotificationChannel(NotificationChannel("ezan", "Ezan", NotificationManager.IMPORTANCE_HIGH).apply {
+            setSound(null, null); enableVibration(false); description = "Vakit girince kısa ezan" })
+        nm.createNotificationChannel(NotificationChannel("vakit", "Vakit bildirimi", NotificationManager.IMPORTANCE_HIGH).apply {
+            enableVibration(true); description = "Kesin saat izni yokken vakit girişini kısa sesle bildirir" })
+        nm.createNotificationChannel(NotificationChannel("bilgi", "Bilgi", NotificationManager.IMPORTANCE_LOW).apply {
+            description = "Geciken vakitler ve vakit verisi uyarıları" })
+    }
+
+    fun uygulamayiAc(c: Context): PendingIntent = PendingIntent.getActivity(c, 53, Intent(c, AnaEkran::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+
+    private fun bildir(c: Context, no: Int, kanal: String, baslik: String, yazi: String) {
+        if (!bildirimAcik(c)) return
+        kanallar(c)
+        (c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(no, Notification.Builder(c, kanal)
+            .setSmallIcon(R.drawable.ic_ezan).setContentTitle(baslik).setContentText(yazi)
+            .setStyle(Notification.BigTextStyle().bigText(yazi)).setContentIntent(uygulamayiAc(c)).setAutoCancel(true).build())
+    }
+
+    /** Ses servisi başlatılamadığında ya da ezan geciktiğinde: gerçek vaktiyle sıradan bildirim. */
+    fun vakitBildir(c: Context, i: Int, ms: Long, sesli: Boolean) =
+        bildir(c, 55, if (sesli) "vakit" else "bilgi", "${Vakit.ADLAR[i]} vakti", "Vakit ${saat(c, i, ms) ?: ""} itibarıyla girdi.")
+
+    /** Ezan açıkken vakitler bitmek üzereyse haber ver (vakitler internetten yenilenir). */
+    fun veriUyarisi(c: Context) {
+        val kaldi = Vakit.gunKaldi(c)
+        if (!herhangiAcik(c) || Vakit.sehir(c) == null || kaldi >= 7) return
+        bildir(c, 56, "bilgi", "Vakitler yenilenemedi", if (kaldi > 0) "Telefonda $kaldi günlük vakit kaldı. İnterneti açıp uygulamaya gir, yoksa ezan çalmaz."
+            else "Telefondaki vakitler bitti, ezan çalmıyor. İnterneti açıp uygulamaya gir.")
     }
 }
 
-/** Vakit girdi: ezanı çal, sonra sıradakini kur. 10 dakikadan fazla geç kalındıysa (telefon kapalıydı vb.) çalmaz. */
+/** Vakit girdi: ezanı çal, sonra sıradakini kur. */
 class EzanAlici : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
         val v = i.getIntExtra("vakit", -1); val ms = i.getLongExtra("zaman", 0)
         try {
-            if (v >= 0 && Ezan.acik(c, v) && System.currentTimeMillis() - ms < 10 * 60_000) Ezan.cal(c, v, false)
+            if (v >= 0) {
+                val karar = Zincir.karar(Ezan.acik(c, v), System.currentTimeMillis() - ms)
+                if (System.currentTimeMillis() >= ms - 60_000) Ezan.calindi(c, ms)
+                when (karar) {
+                    Zincir.Karar.CAL -> if (Vakit.kesinAlarm(c)) try { Ezan.cal(c, v, ms) } catch (e: Exception) { Ezan.vakitBildir(c, v, ms, true) }
+                                        else Ezan.vakitBildir(c, v, ms, true)
+                    Zincir.Karar.SESSIZ -> Ezan.vakitBildir(c, v, ms, false)
+                    Zincir.Karar.ATLA -> {}
+                }
+            }
         } catch (_: Exception) {
         } finally {
             try { Ezan.kur(c) } catch (_: Exception) {}   // zincir: sıradaki ezanı kur
@@ -120,39 +179,50 @@ class EzanAlici : BroadcastReceiver() {
 /** Ezanı çalan kısa ömürlü servis: bildirimde "Durdur" düğmesi; ses bitince ya da 25 sn sonra yavaşça kısılıp kapanır. */
 class EzanServisi : Service() {
     private var oynatici: MediaPlayer? = null
+    private var odak: AudioFocusRequest? = null
     private val el = Handler(Looper.getMainLooper())
-    private var bitti = false
+    private lateinit var ses: AudioManager
 
     override fun onBind(i: Intent?): IBinder? = null
+    override fun onCreate() { super.onCreate(); ses = getSystemService(Context.AUDIO_SERVICE) as AudioManager }
 
     override fun onStartCommand(i: Intent?, flags: Int, startId: Int): Int {
-        if (i?.action == "DURDUR") { kapat(); return START_NOT_STICKY }
-        val v = i?.getIntExtra("vakit", 0) ?: 0
-        val deneme = i?.getBooleanExtra("deneme", false) ?: false
-        bildirimGoster(v, deneme)
-        oynatici?.release(); oynatici = null; el.removeCallbacksAndMessages(null); bitti = false
-        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        if (!deneme && am.ringerMode != AudioManager.RINGER_MODE_NORMAL) {
-            titret(); el.postDelayed({ kapat() }, 4000)
-        } else {
-            try { cal(v) } catch (_: Exception) { titret(); el.postDelayed({ kapat() }, 4000) }
+        if (i == null || i.action == "DURDUR") { kapat(); return START_NOT_STICKY }
+        val v = i.getIntExtra("vakit", 0); val ms = i.getLongExtra("zaman", 0); val deneme = i.getBooleanExtra("deneme", false)
+        birak()
+        val b = bildirim(v, ms, deneme)
+        if (deneme) { if (Ezan.bildirimAcik(this)) (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(NO, b) }
+        else try {
+            if (Build.VERSION.SDK_INT >= 34) startForeground(NO, b, ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED) else startForeground(NO, b)
+        } catch (e: Exception) { // izin tam bu anda geri alındıysa: sıradan bildirim
+            Ezan.vakitBildir(this, v, ms, true); stopSelf(); return START_NOT_STICKY
         }
+        val gorusme = ses.mode != AudioManager.MODE_NORMAL
+        if (gorusme || (!deneme && ses.ringerMode != AudioManager.RINGER_MODE_NORMAL)) titreVeKapat()
+        else try { cal(v) } catch (_: Exception) { birak(); try { varsayilanCal() } catch (_: Exception) { birak(); titreVeKapat() } }
         return START_NOT_STICKY
     }
 
-    private fun cal(v: Int) {
-        val dosya = Ezan.sesDosya(this, v)
-        val mp = MediaPlayer()
-        mp.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
-        if (dosya.exists()) mp.setDataSource(dosya.path)
-        else mp.setDataSource(this, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
+    private fun titreVeKapat() { titret(); el.postDelayed({ kapat() }, 4000) }
+
+    private fun cal(v: Int) { val d = Ezan.sesDosya(this, v); if (d.exists()) baslat { it.setDataSource(d.path) } else varsayilanCal() }
+    private fun varsayilanCal() = baslat { it.setDataSource(this, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)) }
+
+    private fun baslat(kaynak: (MediaPlayer) -> Unit) {
+        val nitelik = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
+        val mp = MediaPlayer(); oynatici = mp
+        mp.setAudioAttributes(nitelik)
+        kaynak(mp)
         mp.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK)
         mp.setOnCompletionListener { kapat() }
         mp.setOnErrorListener { _, _, _ -> kapat(); true }
-        mp.prepare(); mp.start(); oynatici = mp
-        // Uzun bir ses seçildiyse 25. saniyede 1,5 sn'de kısılarak dursun
-        el.postDelayed({ kis(1f) }, Ezan.EN_UZUN_MS)
+        mp.prepare()
+        // Müzik çalıyorsa ezan süresince sussun; telefon çalarsa ezan hemen kesilsin
+        odak = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(nitelik)
+            .setOnAudioFocusChangeListener({ d -> if (d == AudioManager.AUDIOFOCUS_LOSS || d == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) kapat() }, el)
+            .build().also { ses.requestAudioFocus(it) }
+        mp.start()
+        el.postDelayed({ kis(1f) }, Ezan.EN_UZUN_MS) // uzun ses 25. saniyede 1,5 sn'de kısılarak dursun
     }
 
     private fun kis(s: Float) {
@@ -163,42 +233,41 @@ class EzanServisi : Service() {
     }
 
     private fun titret() {
-        val desen = longArrayOf(0, 500, 250, 500, 250, 900)
         val t: Vibrator = if (Build.VERSION.SDK_INT >= 31) (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
                           else @Suppress("DEPRECATION") (getSystemService(Context.VIBRATOR_SERVICE) as Vibrator)
-        if (Build.VERSION.SDK_INT >= 26) t.vibrate(VibrationEffect.createWaveform(desen, -1)) else @Suppress("DEPRECATION") t.vibrate(desen, -1)
+        t.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 500, 250, 500, 250, 900), -1))
     }
 
-    private fun bildirimGoster(v: Int, deneme: Boolean) {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel("ezan") == null)
-            nm.createNotificationChannel(NotificationChannel("ezan", "Ezan", NotificationManager.IMPORTANCE_HIGH).apply {
-                setSound(null, null); enableVibration(false); description = "Vakit girince kısa ezan"
-            })
+    private fun bildirim(v: Int, ms: Long, deneme: Boolean): Notification {
+        Ezan.kanallar(this)
         val durdur = PendingIntent.getService(this, 52, Intent(this, EzanServisi::class.java).setAction("DURDUR"),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val ac = PendingIntent.getActivity(this, 53, Intent(this, AnaEkran::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val vakitSaati = Ezan.bugunSaat(this, v)
-        val b = (if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, "ezan") else @Suppress("DEPRECATION") Notification.Builder(this))
+        return Notification.Builder(this, "ezan")
             .setSmallIcon(R.drawable.ic_ezan)
             .setContentTitle("${Vakit.ADLAR[v]} vakti" + if (deneme) " (deneme)" else "")
-            .setContentText(vakitSaati ?: "Ezan okunuyor")
-            .setContentIntent(ac)
-            .setOngoing(true)
+            .setContentText(Ezan.saat(this, v, ms) ?: "Ezan okunuyor")
+            .setCategory(Notification.CATEGORY_ALARM).setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setContentIntent(Ezan.uygulamayiAc(this)).setOngoing(true)
             .addAction(Notification.Action.Builder(null, "⏹ Durdur", durdur).build())
-        if (Build.VERSION.SDK_INT >= 29) startForeground(54, b.build(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-        else startForeground(54, b.build())
+            .apply { if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE) }
+            .build()
+    }
+
+    /** Çalan sesi ve bekleyen işleri bırakır (servis açık kalır). */
+    private fun birak() {
+        el.removeCallbacksAndMessages(null)
+        try { oynatici?.release() } catch (_: Exception) {}
+        oynatici = null
+        odak?.let { ses.abandonAudioFocusRequest(it) }; odak = null
     }
 
     private fun kapat() {
-        if (bitti) return; bitti = true
-        el.removeCallbacksAndMessages(null)
-        try { oynatici?.stop() } catch (_: Exception) {}
-        oynatici?.release(); oynatici = null
-        if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE) else @Suppress("DEPRECATION") stopForeground(true)
+        birak()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).cancel(NO)
         stopSelf()
     }
 
-    override fun onDestroy() { el.removeCallbacksAndMessages(null); oynatici?.release(); oynatici = null; super.onDestroy() }
+    override fun onDestroy() { birak(); (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).cancel(NO); super.onDestroy() }
+    private companion object { const val NO = 54 }
 }

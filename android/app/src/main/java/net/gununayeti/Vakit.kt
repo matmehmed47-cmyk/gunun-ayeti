@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.util.AtomicFile
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -15,62 +16,91 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 
-/** Diyanet namaz vakitleri: telefonda filesDir/vakit.json olarak saklanır (web uygulaması ya da indir() yazar). */
+/** Uygulamanın internetten aldığı tek adres: vakitler ve duvar kağıdı fotoğrafları (kaynak/play_yap.py yazar). */
+object Kaynak {
+    @Volatile private var kok: String? = null
+    fun kok(c: Context): String = kok ?: JSONObject(c.assets.open("www/ayar.json").bufferedReader().readText()).getString("veri").also { kok = it }
+}
+
+/** Diyanet namaz vakitleri: telefonda filesDir/vakit.json olarak saklanır. */
 object Vakit {
     val ADLAR = arrayOf("İmsak", "Güneş", "Öğle", "İkindi", "Akşam", "Yatsı")
-    private const val KAYNAK = "https://matmehmed47-cmyk.github.io/gunun-ayeti/vakitler/"
-    private val TR = ZoneId.of("Europe/Istanbul")
-    private fun dosya(c: Context) = File(c.filesDir, "vakit.json")
+    val TR: ZoneId = ZoneId.of("Europe/Istanbul")
+    private fun dosya(c: Context) = AtomicFile(File(c.filesDir, "vakit.json"))
+    private fun p(c: Context) = c.getSharedPreferences("vakit", Context.MODE_PRIVATE)
+    @Volatile private var bellek: Pair<Long, Map<String, List<String>>>? = null
 
-    fun kaydet(c: Context, json: String) {
-        if (json.isEmpty()) { dosya(c).delete(); return }
-        JSONObject(json) // bozuksa hata versin
-        dosya(c).writeText(json)
+    fun metin(c: Context): String = try { String(dosya(c).readFully()) } catch (e: Exception) { "" }
+
+    private fun coz(json: String): Map<String, List<String>> {
+        val g = JSONObject(json).getJSONObject("gunler")
+        return g.keys().asSequence().associateWith { k -> g.getJSONArray(k).let { d -> List(d.length()) { d.getString(it) } } }
     }
 
-    private fun oku(c: Context): JSONObject? = try { JSONObject(dosya(c).readText()) } catch (e: Exception) { null }
-
-    /** Kayıtlı şehrin vakitlerini sunucudan yeniler (arka planda çağrılır). */
-    fun indir(c: Context) {
-        val id = oku(c)?.optString("id") ?: return
-        val b = URL("$KAYNAK$id.json").openConnection() as HttpURLConnection
-        b.connectTimeout = 15000; b.readTimeout = 15000
-        try { if (b.responseCode == 200) kaydet(c, b.inputStream.bufferedReader().readText()) } finally { b.disconnect() }
+    fun gunler(c: Context): Map<String, List<String>> {
+        val an = File(c.filesDir, "vakit.json").lastModified()
+        bellek?.let { if (it.first == an && an > 0) return it.second }
+        return try { coz(metin(c)).also { bellek = an to it } } catch (e: Exception) { emptyMap() }
     }
 
-    /** Birkaç günlük veri kaldıysa yenile. */
-    fun gerekirseIndir(c: Context) {
-        val g = oku(c)?.optJSONObject("gunler") ?: return
-        if (!g.has(LocalDate.now(TR).plusDays(5).toString())) try { indir(c) } catch (_: Exception) {}
+    /** Yarım yazılmaya karşı önce geçici dosyaya yazar. Bozuk veri kaydedilmez, eskisi kalır. */
+    @Synchronized fun kaydet(c: Context, json: String) {
+        if (json.isEmpty()) { dosya(c).delete(); bellek = null; p(c).edit().clear().commit(); return }
+        val id = JSONObject(json).getString("id")
+        Zincir.hata(coz(json))?.let { throw IllegalArgumentException(it) }
+        val f = dosya(c); val o = f.startWrite()
+        try { o.write(json.toByteArray()); f.finishWrite(o) } catch (e: Exception) { f.failWrite(o); throw e }
+        bellek = null
+        if (p(c).getString("id", null) != id) Ezan.simdidenBasla(c) // şehir değişti: geçmiş vakit aniden çalmasın
+        p(c).edit().putString("id", id).putLong("indirme", System.currentTimeMillis()).commit()
+    }
+
+    /** Seçili şehir ayrıca ayarlarda durur; vakit dosyası bozulsa bile yeniden indirilebilir. */
+    fun sehir(c: Context): String? = p(c).getString("id", null)
+
+    fun gunKaldi(c: Context) = Zincir.gunKaldi(gunler(c), LocalDate.now(TR))
+
+    private fun indir(c: Context, id: String) {
+        val b = URL("${Kaynak.kok(c)}vakitler/$id.json").openConnection() as HttpURLConnection
+        b.connectTimeout = 15000; b.readTimeout = 15000; b.useCaches = false
+        try {
+            check(b.responseCode == 200) { "sunucu ${b.responseCode}" }
+            val m = b.inputStream.bufferedReader().readText()
+            check(JSONObject(m).getString("id") == id) { "başka şehir" }
+            if (sehir(c) == id) kaydet(c, m) // indirirken şehir değiştiyse yazma
+        } finally { b.disconnect() }
+    }
+
+    enum class Sonuc { GEREKMEDI, YENILENDI, OLMADI }
+
+    /** 7 günde bir (veri azaldıysa her gün) yeniler. Arka planda çağrılır. */
+    fun gerekirseIndir(c: Context): Sonuc {
+        val id = sehir(c) ?: return Sonuc.GEREKMEDI
+        if (!Zincir.yenilensin(gunKaldi(c), p(c).getLong("indirme", 0), System.currentTimeMillis())) return Sonuc.GEREKMEDI
+        return try { indir(c, id); Sonuc.YENILENDI } catch (e: Exception) { Sonuc.OLMADI }
     }
 
     /** Sıradaki vakit: (ad, "HH:MM", ne zaman). Veri yoksa null. */
     fun siradaki(c: Context): Triple<String, String, LocalDateTime>? {
-        val g = oku(c)?.optJSONObject("gunler") ?: return null
-        val simdi = LocalDateTime.now(TR)
+        val g = gunler(c); val simdi = LocalDateTime.now(TR)
         for (ek in 0..1) {
             val gun = simdi.toLocalDate().plusDays(ek.toLong())
-            val dz = g.optJSONArray(gun.toString()) ?: continue
-            for (i in 0 until minOf(6, dz.length())) {
-                val t = gun.atTime(LocalTime.parse(dz.getString(i)))
-                if (t.isAfter(simdi)) return Triple(ADLAR[i], dz.getString(i), t)
+            val dz = g[gun.toString()] ?: continue
+            for (i in dz.indices) {
+                val t = gun.atTime(LocalTime.parse(dz[i]))
+                if (t.isAfter(simdi)) return Triple(ADLAR[i], dz[i], t)
             }
         }
         return null
     }
 
-    /** Ramazan satırı: "İmsak 05:48 · İftar 17:42" (iftar geçtiyse ertesi günün). Veri yoksa null. */
-    fun ramazanSatiri(c: Context): String? {
-        val g = oku(c)?.optJSONObject("gunler") ?: return null
-        val simdi = LocalDateTime.now(TR)
-        for (ek in 0..1) {
-            val gun = simdi.toLocalDate().plusDays(ek.toLong())
-            val dz = g.optJSONArray(gun.toString()) ?: continue
-            if (dz.length() < 5) continue
-            if (ek == 0 && !gun.atTime(LocalTime.parse(dz.getString(4))).isAfter(simdi)) continue
-            return "İmsak ${dz.getString(0)} · İftar ${dz.getString(4)}"
-        }
-        return null
+    fun kesinAlarm(c: Context) = Build.VERSION.SDK_INT < 31 || (c.getSystemService(Context.ALARM_SERVICE) as AlarmManager).canScheduleExactAlarms()
+
+    /** Alarm kurar; kesin saat izni yoksa (ya da tam o anda geri alındıysa) yaklaşık alarma düşer. */
+    fun alarm(c: Context, ms: Long, pi: PendingIntent) {
+        val am = c.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        if (kesinAlarm(c)) try { am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, ms, pi); return } catch (_: SecurityException) {}
+        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, ms, pi)
     }
 
     /** Gösterilen vakit girdiğinde kilit ekranını yeniden çizmek için alarm kur. */
@@ -81,10 +111,7 @@ object Vakit {
         am.cancel(pi)
         if (!Ayar.otomatik(c)) return
         val s = siradaki(c) ?: return
-        val ms = s.third.atZone(TR).toInstant().toEpochMilli() + 3000
-        val tam = Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms()
-        if (tam) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, ms, pi)
-        else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, ms, pi)
+        alarm(c, s.third.atZone(TR).toInstant().toEpochMilli() + 3000, pi)
     }
 }
 
@@ -93,20 +120,21 @@ class VakitAlici : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
         val p = goAsync()
         Thread {
-            try {
-                Vakit.gerekirseIndir(c); Icerik.gerekirseIndir(c)
-                if (Ayar.otomatik(c)) KilitCizici.uygula(c)
-            } catch (_: Exception) {
+            try { if (Ayar.otomatik(c)) KilitCizici.uygula(c) } catch (_: Exception) {
             } finally {
-                Vakit.alarmKur(c); try { Ezan.kur(c) } catch (_: Exception) {}; p.finish()
+                try { Vakit.alarmKur(c) } catch (_: Exception) {}
+                try { Ezan.kur(c) } catch (_: Exception) {}
+                p.finish()
             }
         }.start()
     }
 }
 
-/** Telefon yeniden başlayınca alarmlar silinir; yeniden kur. */
+/** Telefon açılınca, saat ya da kesin alarm izni değişince alarmlar silinir; yeniden kur. */
 class AcilisAlici : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
-        Zamanlayici.kur(c); Vakit.alarmKur(c); try { Ezan.kur(c) } catch (_: Exception) {}
+        try { Zamanlayici.kur(c) } catch (_: Exception) {}
+        try { Vakit.alarmKur(c) } catch (_: Exception) {}
+        try { Ezan.kur(c) } catch (_: Exception) {}
     }
 }

@@ -1,0 +1,83 @@
+# Play Store sürümü. Yalnız "play" dalında çalışır; siteye, linkteki uygulamaya ve sürüm bildirimine dokunmaz.
+name: Play sürümü
+
+on:
+  push:
+    branches: [play]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: { group: play, cancel-in-progress: true }
+
+jobs:
+  derle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.13' }
+      - name: Ekranları üret
+        run: |
+          python3 kaynak/play_yap.py
+          mkdir -p android/app/src/main/res/mipmap-xxxhdpi && cp simge/simge-192.png android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+      - name: Testler
+        run: |
+          node --test testler/
+          gradle -p android testReleaseUnitTest assembleDeneme --no-daemon
+      - name: Play dosyası (.aab)
+        env:
+          IMZA_SIFRE: ${{ secrets.ANDROID_KEY_PASS }}
+          IMZA_DOSYA: ${{ runner.temp }}/imza.p12
+          SURUM_KODU: ${{ github.run_number }}
+          SURUM_ADI: '1.${{ github.run_number }}'
+        run: |
+          echo "${{ secrets.ANDROID_KEYSTORE }}" | base64 -d > "$IMZA_DOSYA"
+          gradle -p android bundleRelease --no-daemon
+          cp android/app/build/outputs/bundle/release/app-release.aab gunun-ayeti-play.aab
+          cp android/app/build/outputs/apk/deneme/app-deneme.apk deneme.apk
+          rm -f "$IMZA_DOSYA"; ls -la gunun-ayeti-play.aab deneme.apk
+      - name: Pakette ne var
+        run: |
+          A=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)/aapt2
+          $A dump badging deneme.apk | grep -E "^package|sdkVersion|targetSdk|uses-permission"
+          if unzip -p deneme.apk 'assets/www/*.html' | grep -E "\.apk|android-surum|fonts\.g"; then echo "Play'de olmaması gereken içerik"; exit 1; fi
+          if $A dump permissions deneme.apk | grep -E "USE_EXACT_ALARM|MEDIA_PLAYBACK|IGNORE_BATTERY|INSTALL_PACKAGES"; then echo "istenmeyen izin"; exit 1; fi
+      - uses: actions/upload-artifact@v4
+        with: { name: play, path: "*play.aab\ndeneme.apk" }
+
+  dene:
+    needs: derle
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix: { api: [28, 34, 36] }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - uses: actions/download-artifact@v4
+        with: { name: play }
+      - name: KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -timezone Europe/Istanbul
+          disable-animations: true
+          script: node testler/emulator.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'ekranlar-${{ matrix.api }}', path: ekranlar }

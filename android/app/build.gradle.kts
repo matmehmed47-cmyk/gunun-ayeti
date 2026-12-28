@@ -5,14 +5,16 @@ plugins {
 
 android {
     namespace = "net.gununayeti"
-    compileSdk = 35
+    compileSdk = 36
     defaultConfig {
-        applicationId = "net.gununayeti"
+        // Play sürümü: link sürümünden (net.gununayeti) ayrı uygulama. Play'e yüklendikten sonra bir daha değişmez.
+        applicationId = "net.gununayeti.app"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = (System.getenv("SURUM_KODU") ?: "1").toInt()
-        versionName = System.getenv("SURUM_ADI") ?: "1"
+        versionName = System.getenv("SURUM_ADI") ?: "1.0"
     }
+    buildFeatures { buildConfig = true }
     signingConfigs {
         create("yayin") {
             storeFile = file(System.getenv("IMZA_DOSYA") ?: "imza.p12")
@@ -24,8 +26,16 @@ android {
     }
     buildTypes {
         release {
-            isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("yayin")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = if (System.getenv("IMZA_SIFRE") != null) signingConfigs.getByName("yayin") else signingConfigs.getByName("debug")
+        }
+        // Emülatör denemesi: yayın sürümüyle aynı küçültme, yalnız sayfası dışarıdan denetlenebilir. Dağıtılmaz.
+        create("deneme") {
+            initWith(getByName("release"))
+            isDebuggable = true
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
     compileOptions {
@@ -36,6 +46,13 @@ android {
 }
 
 dependencies {
+    implementation("androidx.core:core:1.13.1")
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("androidx.work:work-runtime-ktx:2.9.1")
+    testImplementation("junit:junit:4.13.2")
+}
+
+// GitHub'da imza anahtarı yoksa yayın dosyası deneme imzasıyla çıkmasın.
+if (System.getenv("GITHUB_ACTIONS") == "true" && System.getenv("IMZA_SIFRE").isNullOrEmpty()) {
+    tasks.configureEach { if (name == "bundleRelease") doFirst { throw GradleException("İmza anahtarı yok") } }
 }

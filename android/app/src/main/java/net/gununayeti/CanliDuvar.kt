@@ -37,9 +37,13 @@ class CanliDuvar : WallpaperService() {
             val f = IntentFilter().apply { addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_USER_PRESENT) }
             if (Build.VERSION.SDK_INT >= 33) registerReceiver(alici, f, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(alici, f)
             if (!isPreview) {
-                Zamanlayici.kur(applicationContext)
-                // Eski sabit kilit resmi canlının önünde kalmasın
-                if (Ayar.canli(applicationContext)) try { WallpaperManager.getInstance(applicationContext).clear(WallpaperManager.FLAG_LOCK) } catch (_: Exception) {}
+                val c = applicationContext
+                if (Ayar.canliIstendi(c)) { // kullanıcı telefonun ekranında onayladı
+                    Ayar.canliIstendiKoy(c, false); Ayar.canliKoy(c, true)
+                    // Android 13 ve öncesi: eski sabit kilit resmi canlının önünde kalmasın (14+ telefon kendisi sorar)
+                    if (Build.VERSION.SDK_INT < 34) try { WallpaperManager.getInstance(c).clear(WallpaperManager.FLAG_LOCK) } catch (_: Exception) {}
+                }
+                try { Zamanlayici.kur(c) } catch (_: Exception) {}
             }
         }
 

@@ -8,7 +8,6 @@ import java.net.URL
 
 /** Canlı duvar kağıdı fotoğrafları: sitedeki 100 fotoğraftan 30'u telefonda durur, her gün birkaçı yenilenir. */
 object FotoHavuz {
-    private const val KAYNAK = "https://matmehmed47-cmyk.github.io/gunun-ayeti/fotograflar/"
     private const val ADET = 30
     private const val GUNLUK = 4
     private fun klasor(c: Context) = File(c.filesDir, "havuz").apply { mkdirs() }
@@ -23,19 +22,21 @@ object FotoHavuz {
     } catch (e: Exception) { null }
 
     /** Eksikleri tamamlar; ilkBasta=false ise (günlük) en eski birkaç fotoğrafı yenileriyle değiştirir. */
-    fun yenile(c: Context, ilkBasta: Boolean = false) {
-        val liste = al(KAYNAK + "liste.json")?.let { JSONArray(String(it)) } ?: return
+    @Synchronized fun yenile(c: Context, ilkBasta: Boolean = false) {
+        val kaynak = Kaynak.kok(c) + "fotograflar/"
+        val liste = al(kaynak + "liste.json")?.let { JSONArray(String(it)) } ?: return
         val adlar = (0 until liste.length()).map { liste.getJSONObject(it).getString("dosya") }
         val k = klasor(c)
-        var mevcut = dosyalar(c)
-        if (!ilkBasta && mevcut.size >= ADET) {
-            mevcut.sortedBy { it.lastModified() }.take(GUNLUK).forEach { it.delete() }
-            mevcut = dosyalar(c)
-        }
+        val mevcut = dosyalar(c)
         val yeni = (adlar - mevcut.map { it.name }.toSet()).shuffled()
-        for (ad in yeni.take(maxOf(0, ADET - mevcut.size))) {
-            val b = al(KAYNAK + ad) ?: continue
-            val gecici = File(k, "$ad.tmp"); gecici.writeBytes(b); gecici.renameTo(File(k, ad))
+        val eksik = maxOf(0, ADET - mevcut.size)
+        var inen = 0
+        for (ad in yeni.take(if (eksik == 0 && !ilkBasta) GUNLUK else eksik)) {
+            val b = al(kaynak + ad) ?: continue
+            val gecici = File(k, "$ad.tmp"); gecici.writeBytes(b)
+            if (gecici.renameTo(File(k, ad))) inen++
         }
+        // Yenisi indikten sonra en eskiler silinir; internet kesilirse fotoğraflar azalmaz
+        mevcut.sortedBy { it.lastModified() }.take(maxOf(0, mevcut.size + inen - ADET)).forEach { it.delete() }
     }
 }
