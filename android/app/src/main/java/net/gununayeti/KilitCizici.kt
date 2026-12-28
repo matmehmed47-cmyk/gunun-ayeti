@@ -40,6 +40,9 @@ object Ayar {
             wm.getWallpaperInfo(WallpaperManager.FLAG_LOCK)?.packageName == c.packageName
         else canliKurulu(c) && (Build.VERSION.SDK_INT >= 34 || canli(c))
     } catch (e: Exception) { false }
+    /** Kilit ekranına en son hangi günün ayeti kondu. */
+    fun cizilenGun(c: Context) = p(c).getString("cizilenGun", "")
+    fun cizilenGunKoy(c: Context, v: String) = p(c).edit().putString("cizilenGun", v).apply()
     fun canliSira(c: Context) = p(c).getInt("canliSira", 0)
     fun canliSiraArtir(c: Context) = p(c).edit().putInt("canliSira", canliSira(c) + 1).apply()
     /** Yazı büyüklüğü: 0 Normal, 1 Büyük, 2 Çok büyük, 3 En büyük, 4 Dev. Sadece yazılar büyür, fotoğraf aynı kalır. */
@@ -96,30 +99,30 @@ object KilitCizici {
         var fs = W * 0.044f * k
         val taban = W * 0.044f * k * (if (k > 1f) 0.75f else 0.636f)
         val sinir = H * minOf(0.5f, 0.22f * k)
-        var dz: StaticLayout
-        while (true) {
-            tp.textSize = fs
-            dz = StaticLayout.Builder.obtain(meal, 0, meal.length, tp, gen)
-                .setAlignment(Layout.Alignment.ALIGN_CENTER).setLineSpacing(0f, 1.25f).build()
-            if (dz.height < sinir || (fs <= taban && dz.height + fs * 4 < H * 0.66f) || fs < W * 0.02f) break
-            fs *= 0.94f
-        }
+        var dz: StaticLayout; var esSat: List<String>; var blok: Float
         val rp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            // Küçük satırlar (sure, esma, vakit) uzun ayette bile seçilen boyutta kalsın
-            color = Color.rgb(241, 214, 153); textSize = if (k > 1f) maxOf(fs * 0.72f, W * 0.044f * k * 0.72f * 0.9f) else fs * 0.72f; textAlign = Paint.Align.CENTER
+            color = Color.rgb(241, 214, 153); textAlign = Paint.Align.CENTER
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             setShadowLayer(W * 0.012f, 0f, 0f, Color.argb(150, 0, 0, 0))
         }
         val vakit = Vakit.siradaki(c)?.let { "${it.first} ${it.second}" }
-        val vp = TextPaint(rp).apply { textSize = rp.textSize * 0.92f; typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL) }
+        val vp = TextPaint(rp).apply { typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL) }
         val ep = TextPaint(vp).apply { color = Color.argb(235, 255, 255, 255); typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL) }
         val esma = gun.esma
-        // Esma sığmıyorsa küçültmek yerine iki satıra böl: ad / anlam
-        val esSat = when {
-            ep.measureText(esma) > W * 0.9f / 0.85f && esma.contains(" · ") -> esma.split(" · ")
-            else -> listOf(esma)
+        while (true) {
+            tp.textSize = fs
+            dz = StaticLayout.Builder.obtain(meal, 0, meal.length, tp, gen)
+                .setAlignment(Layout.Alignment.ALIGN_CENTER).setLineSpacing(0f, 1.25f).build()
+            // Küçük satırlar (sure, esma, vakit) uzun ayette bile seçilen boyutta kalsın
+            rp.textSize = if (k > 1f) maxOf(fs * 0.72f, W * 0.044f * k * 0.72f * 0.9f) else fs * 0.72f
+            vp.textSize = rp.textSize * 0.92f; ep.textSize = vp.textSize
+            // Esma sığmıyorsa küçültmek yerine iki satıra böl: ad / anlam
+            esSat = if (ep.measureText(esma) > W * 0.9f / 0.85f && esma.contains(" · ")) esma.split(" · ") else listOf(esma)
+            blok = dz.height + rp.textSize * 2.2f + esSat.size * vp.textSize * 1.5f + (if (vakit != null) vp.textSize * 1.5f else 0f)
+            // Bütün yazı saat ile kilit simgesi arasına (ekranın %20-%80'i) sığana kadar küçült
+            if ((dz.height < sinir || fs <= taban) && blok <= H * 0.6f || fs < W * 0.015f) break
+            fs *= 0.94f
         }
-        val blok = dz.height + rp.textSize * 2.2f + esSat.size * vp.textSize * 1.5f + (if (vakit != null) vp.textSize * 1.5f else 0f)
         val merkez = if (Ayar.yer(c) == "alt") H * 0.78f else H * 0.52f
         var ust = merkez - blok / 2; val pay = fs * 2.2f
         // En altta telefonun kilit simgesi ve kısayolları var; yazı onlara değmesin
@@ -145,6 +148,7 @@ object KilitCizici {
         val bmp = ciz(c)
         val wm = WallpaperManager.getInstance(c)
         try { wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_LOCK) } finally { bmp.recycle() }
+        Ayar.cizilenGunKoy(c, java.time.LocalDate.now(Vakit.TR).toString())
         return true
     }
 }

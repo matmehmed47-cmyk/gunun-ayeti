@@ -3,11 +3,14 @@ package net.gununayeti
 import android.content.Context
 import androidx.work.BackoffPolicy
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import java.time.Duration
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.util.concurrent.TimeUnit
@@ -47,10 +50,14 @@ object Zamanlayici {
                 .setInitialDelay(6, TimeUnit.HOURS)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES).build())
         if (!Ayar.otomatik(c) && !Ayar.canliGercek(c)) { wm.cancelUniqueWork(KILIT); return }
+        // Bugünün ayeti henüz konmadıysa (telefon sabah kapalıydı) hemen koy
+        if (Ayar.otomatik(c) && !Ayar.canliGercek(c) && Ayar.cizilenGun(c) != LocalDate.now(Vakit.TR).toString())
+            wm.enqueueUniqueWork("kilit-simdi", ExistingWorkPolicy.KEEP, OneTimeWorkRequestBuilder<KilitIsci>().build())
         val simdi = LocalDateTime.now()
         var hedef = simdi.toLocalDate().atTime(LocalTime.of(7, 0))
         if (!hedef.isAfter(simdi)) hedef = hedef.plusDays(1)
-        wm.enqueueUniquePeriodicWork(KILIT, ExistingPeriodicWorkPolicy.UPDATE,
+        wm.enqueueUniquePeriodicWork(KILIT, ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE, // UPDATE eski başlangıcı korur, saat 07:00'den kayar
+           
             PeriodicWorkRequestBuilder<KilitIsci>(24, TimeUnit.HOURS)
                 .setInitialDelay(Duration.between(simdi, hedef).toMinutes(), TimeUnit.MINUTES).build())
     }

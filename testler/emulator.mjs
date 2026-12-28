@@ -28,8 +28,13 @@ async function baglan(kez = 0) {
   } catch (e) { if (kez > 4) throw e; console.log('– yeniden bağlanılıyor', e.message || ''); await bekle(1500); return baglan(kez + 1); }
 }
 const gonder = (method, params = {}) => new Promise((r, j) => { const id = ++sira; const z = setTimeout(() => j(new Error('zaman aşımı ' + method)), 40000); bekleyen[id] = d => { clearTimeout(z); r(d.result); }; ws.send(JSON.stringify({ id, method, params })); });
-async function js(expression) { const r = await gonder('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; }
-async function ac() { sh(`am start -W -n ${E}`); await baglan(); await kadar(() => js("document.readyState==='complete' && !!document.getElementById('metin').textContent")); }
+async function js(expression) {
+  const p = { expression, awaitPromise: true, returnByValue: true }; let r;
+  try { r = await gonder('Runtime.evaluate', p); } catch (e) { // emülatörün Google hizmeti çökerse uygulamayı da kapatır: yeniden aç, bir kez daha dene
+    const n = adb('logcat', '-d').split('\n').filter(l => /Killing \d+:net\.gununayeti\.app/.test(l)).pop() || ''; console.log('– yanıt yok, uygulama yeniden açılıyor', n.slice(0, 200)); if (/crash|anr/i.test(n)) throw e;
+    await ac(); r = await gonder('Runtime.evaluate', p); }
+  if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; }
+async function ac() { sh('input keyevent KEYCODE_WAKEUP'); sh('wm dismiss-keyguard'); sh(`am start -W -n ${E}`); await baglan(); await kadar(() => js("document.readyState==='complete' && !!document.getElementById('metin').textContent")); }
 const onde = () => /net\.gununayeti\.AnaEkran/.test(sh('dumpsys activity activities | grep -E "mResumedActivity|ResumedActivity|topResumedActivity"'));
 const saatKur = iso => { sh(`date -u @${Math.floor(Date.parse(iso) / 1000)}`); };
 const ekranYazi = () => { sh('uiautomator dump /sdcard/e.xml'); return sh('cat /sdcard/e.xml'); };
@@ -43,7 +48,6 @@ const API = +sh('getprop ro.build.version.sdk'); console.log('Android API', API,
 adb('root'); await bekle(4000); adb('wait-for-device');
 sh('settings put global auto_time 0'); sh('settings put global auto_time_zone 0');
 if (!sh('getprop persist.sys.timezone').includes('Istanbul')) { sh('setprop persist.sys.timezone Europe/Istanbul'); }
-sh('locksettings set-disabled false');
 sh('settings put system screen_off_timeout 1800000'); sh('svc power stayon true'); sh('input keyevent 82');
 
 // Eski (linkten kurulan) uygulama ile yan yana
@@ -103,7 +107,7 @@ await kadar(() => !/ServiceRecord.*EzanServisi/.test(servis()), 40);
 
 // 5) Kesin saat izni yokken
 if (API >= 31) {
-  sh(`appops set ${P} SCHEDULE_EXACT_ALARM deny`); await bekle(2000); await ac(); await bekle(1500);
+  sh(`appops set ${P} SCHEDULE_EXACT_ALARM deny`); await bekle(2500); tamam(alarmVar(), 'izin kapatılınca, uygulama açılmadan da yedek alarm duruyor'); await ac(); await bekle(1500);
   tamam(JSON.parse(await js('Android.ezanDurum()')).kesin === false && /Kesin saat izni kapalı/.test(await js("document.getElementById('ezanDurumu').textContent")), 'izin yokken ekranda uyarı var'); 
   await js("document.getElementById('ezanDurumu').scrollIntoView()"); cek('5-izin-yok');
   tamam(alarmVar(), 'izinsiz yaklaşık alarm kuruldu');
@@ -138,6 +142,7 @@ const secici = await kadar(() => !onde() && sh('dumpsys activity activities | gr
 tamam(!!secici, 'canlı duvar kağıdı ekranı açıldı', secici || '');
 sh('input keyevent KEYCODE_BACK'); await bekle(2500); await ac();
 tamam(await js('Android.canliMi()') === false && await js('Android.simdiUygula()') === 'tamam', 'vazgeçince ayarlar değişmedi');
+sh('locksettings set-disabled false'); await bekle(1000);
 tamam(await kilitle('8-kilit-ekrani'), 'kilit ekranı görüldü');
 // Bu kez gerçekten kur
 await ac(); await js("document.getElementById('canliDuvar').click()"); await kadar(() => !onde(), 80); await bekle(3000);
@@ -145,6 +150,9 @@ tamam(await bas(/^set wallpaper$/i), 'canlı duvar kağıdı onaylandı'); await
 tamam(await js('Android.canliMi()') === true, 'canlı duvar kağıdı kilit ekranında kurulu'); tamam(await js('Android.simdiUygula()') === 'canli', 'günlük iş canlıyı ezmiyor');
 sh('input keyevent KEYCODE_HOME'); await kilitle('8b-canli-kilit'); sh('input keyevent KEYCODE_HOME'); await bekle(1500); cek('8c-canli-ana-ekran');
 await ac(); tamam(await js('Android.canliKapat()') === 'tamam' && await js('Android.canliMi()') === false, 'kendi fotoğrafına dönüldü'); sh('input keyevent KEYCODE_HOME'); await kilitle('8d-geri-donus');
+// En uzun ayet, en büyük yazı
+await ac(); saatKur('2027-02-18T09:00:00Z'); await js('tazele()'); await js('Android.boyutAyarla(4)'); tamam(await js('Android.simdiUygula()') === 'tamam' && /106\. gün/.test(await js("document.getElementById('gun').textContent")), 'en uzun ayet en büyük yazıyla kondu');
+sh('service call notification 1'); sh('input keyevent KEYCODE_HOME'); await kilitle('8e-en-uzun-dev'); await ac(); await js('Android.boyutAyarla(0)');
 
 // 9) Paylaşma ve kaydetme
 await ac(); await js("document.getElementById('paylas').click()"); await bekle(6000); cek('9-paylas'); tamam(!onde(), 'paylaşma menüsü açıldı');

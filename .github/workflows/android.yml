@@ -13,6 +13,7 @@ permissions:
 
 jobs:
   apk:
+    if: github.ref == 'refs/heads/main' # Play dalından yanlışlıkla çalıştırılmasın
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

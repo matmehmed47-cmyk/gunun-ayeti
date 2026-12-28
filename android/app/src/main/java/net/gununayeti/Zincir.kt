@@ -51,6 +51,9 @@ object Zincir {
         return null
     }
 
+    /** `ms` vakitli ezan zaten çalındı mı; gelecekte görünen kayıt (saat geri alınmış) sayılmaz. */
+    fun calindiMi(sonCalanMs: Long, ms: Long, simdiMs: Long) = sonCalanMs >= ms && sonCalanMs <= simdiMs + 60_000
+
     /** Bugün dahil telefonda kaç günlük vakit var. */
     fun gunKaldi(gunler: Map<String, List<String>>, bugun: LocalDate): Int {
         var n = 0

@@ -31,6 +31,7 @@ import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 
 /**
  * Ezan: kullanıcının açtığı vakitlerde (İmsak, Öğle, İkindi, Akşam, Yatsı) seçtiği sesi kısa çalar.
@@ -45,9 +46,15 @@ object Ezan {
 
     fun acik(c: Context, i: Int) = p(c).getBoolean("acik$i", false)
     fun acikKoy(c: Context, i: Int, v: Boolean) {
+        val ilk = !herhangiAcik(c)
         p(c).edit().putBoolean("acik$i", v).commit()
-        // Yeni açılan vakit az önce girdiyse hemen çalmaya başlamasın
-        if (v) simdidenBasla(c)
+        // Yeni açılan vakit az önce girdiyse hemen çalmaya başlamasın; bekleyen başka ezana dokunma
+        if (v) {
+            val simdi = LocalDateTime.now(Vakit.TR); val once = simdi.minusMinutes(Zincir.GERI_DK)
+            val azOnce = listOf(simdi, once).map { it.toLocalDate() }.distinct().any { g ->
+                Vakit.gunler(c)[g.toString()]?.getOrNull(i)?.let { g.atTime(LocalTime.parse(it)) }?.let { it.isAfter(once) && !it.isAfter(simdi) } == true }
+            if (ilk || azOnce) simdidenBasla(c)
+        }
         kur(c)
     }
     fun herhangiAcik(c: Context) = VAKITLER.any { acik(c, it) }
@@ -55,6 +62,8 @@ object Ezan {
     /** En son çalınan (ya da bilerek geçilen) ezanın zamanı. */
     private fun sonCalan(c: Context): LocalDateTime? = p(c).getLong("sonCalan", 0).let { if (it == 0L) null else LocalDateTime.ofInstant(Instant.ofEpochMilli(it), Vakit.TR) }
     fun calindi(c: Context, ms: Long) { p(c).edit().putLong("sonCalan", ms).commit() }
+    /** Bu ezan zaten çalındı mı (yedek alarm ya da çift alarm). */
+    fun zatenCalindi(c: Context, ms: Long) = Zincir.calindiMi(p(c).getLong("sonCalan", 0), ms, System.currentTimeMillis())
     fun simdidenBasla(c: Context) = calindi(c, System.currentTimeMillis())
 
     fun sesDosya(c: Context, i: Int) = File(File(c.filesDir, "ezan").apply { mkdirs() }, "$i.ses")
@@ -77,16 +86,19 @@ object Ezan {
     private fun siradaki(c: Context): Pair<Int, LocalDateTime>? =
         Zincir.siradaki(Vakit.gunler(c), VAKITLER.filter { acik(c, it) }.toSet(), LocalDateTime.now(Vakit.TR), sonCalan(c))
 
-    private fun alarmNiyeti(c: Context, i: Int = -1, ms: Long = 0) = PendingIntent.getBroadcast(c, 51,
+    private fun alarmNiyeti(c: Context, i: Int = -1, ms: Long = 0, yedek: Boolean = false) = PendingIntent.getBroadcast(c, if (yedek) 57 else 51,
         Intent(c, EzanAlici::class.java).putExtra("vakit", i).putExtra("zaman", ms),
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
     /** Sıradaki ezanın alarmını kurar (öncekini siler). Kaçmış ezan varsa alarm hemen gelir. */
     @Synchronized fun kur(c: Context) {
-        (c.getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(alarmNiyeti(c))
+        val am = c.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        am.cancel(alarmNiyeti(c)); am.cancel(alarmNiyeti(c, yedek = true))
         val (i, t) = siradaki(c) ?: return
         val ms = t.atZone(Vakit.TR).toInstant().toEpochMilli()
         Vakit.alarm(c, ms, alarmNiyeti(c, i, ms))
+        // Kesin saat izni sonradan kapatılırsa Android kesin alarmı haber vermeden siler; bu yaklaşık yedek kalır
+        if (Build.VERSION.SDK_INT >= 31 && Vakit.kesinAlarm(c)) am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, ms + 120_000, alarmNiyeti(c, i, ms, true))
     }
 
     /** Uygulamadaki kart için durum: vakitler açık mı, ses adları, sıradaki ezan ve ezanı engelleyebilecek her şey. */
@@ -159,7 +171,7 @@ class EzanAlici : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
         val v = i.getIntExtra("vakit", -1); val ms = i.getLongExtra("zaman", 0)
         try {
-            if (v >= 0) {
+            if (v >= 0 && !Ezan.zatenCalindi(c, ms)) {
                 val karar = Zincir.karar(Ezan.acik(c, v), System.currentTimeMillis() - ms)
                 if (System.currentTimeMillis() >= ms - 60_000) Ezan.calindi(c, ms)
                 when (karar) {

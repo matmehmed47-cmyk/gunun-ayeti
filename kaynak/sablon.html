@@ -498,7 +498,7 @@ function ezanDurumCiz(d, acik, veriVar) {
   };
   const A = window.Android;
   if (d.eskiUygulama) ekle('Eski Günün Ayeti uygulaması da yüklü. Ezan iki kez çalmasın diye ezanı yalnız birinde açık tut.', '', 0);
-  if (!d.kesin) ekle('Kesin saat izni kapalı: ezan gecikebilir ve yalnız kısa bildirim sesi çalar.', 'İzni aç', () => A.kesinIzin());
+  if (!d.kesin) ekle('Kesin saat izni kapalı: ezan gecikebilir, yalnız kısa bildirim sesi çalar, bazen hiç ses çıkmaz.', 'İzni aç', () => A.kesinIzin());
   if (!d.bildirim) ekle('Bildirim izni kapalı: ezanı durdurma düğmesi ve uyarılar görünmez.', 'İzni aç', () => A.bildirimIzin());
   if (d.uyutma) ekle('Uygulamayı aylarca açmazsan telefon onu uyutabilir ve ezan durur. "Kullanılmıyorsa duraklat" ayarını kapat.', 'Ayarı aç', () => A.uyutmaAyari());
   if (veriVar && d.gunKaldi < 7) ekle(`Telefonda ${d.gunKaldi} günlük vakit kaldı. İnternet açıkken yenilenecek.`, '', 0);
@@ -642,19 +642,22 @@ async function kilitCiz(a) {
   const gen = W * 0.8, k = BOYUTLAR[boyut] || 1;
   // Uzun ayette yazı küçülür ama seçilen boyutun çok altına inmez; gerekirse blok daha çok yer kaplar.
   let fs = W * 0.044 * k, sat;
-  const taban = W * 0.044 * k * (k > 1 ? 0.75 : 0.636), sinir = H * Math.min(0.5, 0.22 * k);
-  for (;; fs *= 0.94) {
-    x.font = `600 ${fs}px Literata, Georgia, serif`; sat = satirlaraBol(x, a.meal, gen); const yuk = sat.length * fs * 1.45;
-    if (yuk < sinir || (fs <= taban && yuk + fs * 4 < H * 0.66) || fs < W * 0.02) break;
-  }
   const sv = siradakiVakit(), vakitYazi = sv ? `${sv[0]} ${sv[1]}` : '';
   const es = esmaYazi(bugunNo());
   // Küçük satırlar (sure, esma, vakit) uzun ayette bile seçilen boyutta kalsın
-  const lh = fs * 1.45, rfs = k > 1 ? Math.max(fs * 0.72, W * 0.044 * k * 0.72 * 0.9) : fs * 0.72, vfs = rfs * 0.92;
-  // Esma sığmıyorsa küçültmek yerine iki satıra böl: ad / anlam
-  let esSat = es ? [es] : [];
-  if (es) { x.font = `400 ${vfs}px Literata, Georgia, serif`; if (x.measureText(es).width > W * 0.9 / 0.85 && es.includes(' · ')) esSat = es.split(' · '); }
-  const blok = sat.length * lh + rfs * 2.2 + esSat.length * vfs * 1.5 + (sv ? vfs * 1.5 : 0);
+  let rfs, vfs, esSat, blok;
+  const taban = W * 0.044 * k * (k > 1 ? 0.75 : 0.636), sinir = H * Math.min(0.5, 0.22 * k);
+  for (;; fs *= 0.94) {
+    x.font = `600 ${fs}px Literata, Georgia, serif`; sat = satirlaraBol(x, a.meal, gen); const yuk = sat.length * fs * 1.45;
+    rfs = k > 1 ? Math.max(fs * 0.72, W * 0.044 * k * 0.72 * 0.9) : fs * 0.72; vfs = rfs * 0.92;
+    // Esma sığmıyorsa küçültmek yerine iki satıra böl: ad / anlam
+    esSat = es ? [es] : [];
+    if (es) { x.font = `400 ${vfs}px Literata, Georgia, serif`; if (x.measureText(es).width > W * 0.9 / 0.85 && es.includes(' · ')) esSat = es.split(' · '); }
+    blok = yuk + rfs * 2.2 + esSat.length * vfs * 1.5 + (sv ? vfs * 1.5 : 0);
+    // Bütün yazı saat ile kilit simgesi arasına (ekranın %20-%80'i) sığana kadar küçült
+    if ((yuk < sinir || fs <= taban) && blok <= H * 0.6 || fs < W * 0.015) break;
+  }
+  const lh = fs * 1.45;
   const merkez = yer === 'alt' ? H * 0.78 : H * 0.52;
   let ust = merkez - blok / 2; const pay = fs * 2.2;
   if (ust + blok > H * 0.8) ust = H * 0.8 - blok;

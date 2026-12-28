@@ -44,7 +44,8 @@ object Vakit {
     }
 
     /** Yarım yazılmaya karşı önce geçici dosyaya yazar. Bozuk veri kaydedilmez, eskisi kalır. */
-    @Synchronized fun kaydet(c: Context, json: String) {
+    @Synchronized fun kaydet(c: Context, json: String, yalnizSehir: String? = null) {
+        if (yalnizSehir != null && sehir(c) != yalnizSehir) return // indirirken şehir değişti
         if (json.isEmpty()) { dosya(c).delete(); bellek = null; p(c).edit().clear().commit(); return }
         val id = JSONObject(json).getString("id")
         Zincir.hata(coz(json))?.let { throw IllegalArgumentException(it) }
@@ -67,7 +68,7 @@ object Vakit {
             check(b.responseCode == 200) { "sunucu ${b.responseCode}" }
             val m = b.inputStream.bufferedReader().readText()
             check(JSONObject(m).getString("id") == id) { "başka şehir" }
-            if (sehir(c) == id) kaydet(c, m) // indirirken şehir değiştiyse yazma
+            kaydet(c, m, id)
         } finally { b.disconnect() }
     }
 

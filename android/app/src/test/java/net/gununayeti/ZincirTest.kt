@@ -51,6 +51,12 @@ class ZincirTest {
     @Test fun `saat geri alininca ezan susmaz`() =
         assertEquals(2 to t(0, 13, 10), Zincir.siradaki(veri(gun0, 5), hepsi, t(0, 12, 30), t(3, 19, 16)))
 
+    @Test fun `ayni ezan iki kez kabul edilmez`() {
+        assertTrue(Zincir.calindiMi(1_000_000, 1_000_000, 1_120_000))   // yedek alarm
+        assertFalse(Zincir.calindiMi(900_000, 1_000_000, 1_000_000))
+        assertFalse(Zincir.calindiMi(9_000_000, 1_000_000, 1_000_000)) // saat geri alınmış
+    }
+
     @Test fun `gecikme karari`() {
         assertEquals(Zincir.Karar.CAL, Zincir.karar(true, 0))
         assertEquals(Zincir.Karar.CAL, Zincir.karar(true, 9 * 60_000))

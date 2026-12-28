@@ -23,6 +23,7 @@ concurrency:
 
 jobs:
   yayin:
+    if: github.ref == 'refs/heads/main' # Play dalından yanlışlıkla çalıştırılmasın
     runs-on: ubuntu-latest
     environment:
       name: github-pages
